@@ -1,0 +1,303 @@
+// Feinschliff data model.
+//
+// Provider is "sqlite" for local dev; switch with `npm run db:use-postgres`
+// (Prisma does not allow env() in the provider field). Because SQLite has no
+// native enums, enum-like fields are String columns constrained by the
+// TypeScript taxonomy in src/lib/taxonomy.ts and validated with zod at every
+// write path. This keeps the schema portable across both providers.
+//
+// Non-negotiable: every table carries userId from the first migration.
+// Content tables (clips, tasks, drill items) allow userId = null, meaning
+// "built-in seed content visible to all users".
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String   @id @default(cuid())
+  name           String
+  // JSON array of other languages the user speaks, e.g. ["French","Arabic"].
+  // Used to anchor LLM explanations in cognate transfer.
+  otherLanguages String   @default("[]")
+  createdAt      DateTime @default(now())
+
+  errorRecords       ErrorRecord[]
+  diagnosticSessions DiagnosticSession[]
+  listeningAttempts  ListeningAttempt[]
+  writingSubmissions WritingSubmission[]
+  speakingAttempts   SpeakingAttempt[]
+  drillAttempts      DrillAttempt[]
+  pathDays           PathDay[]
+  sessionLogs        SessionLog[]
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ErrorRecord — the spine. Every module writes to it; the path drains it.
+// ─────────────────────────────────────────────────────────────────────────────
+model ErrorRecord {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  createdAt DateTime @default(now())
+
+  // DIAGNOSTIC | LISTENING | WRITING | SPEAKING | DRILL
+  sourceModule String
+  // FK to the originating attempt (ListeningAttempt/WritingSubmission/…​ id)
+  sourceRefId  String
+  // LISTENING | WRITING | SPEAKING | READING
+  skill        String
+  // Flat enum from the taxonomy (ADJECTIVE_ENDING … OTHER)
+  errorType    String
+
+  produced    String // exactly what the user wrote/said
+  expected    String // the correct form
+  context     String // surrounding sentence, reviewable in situ
+  explanation String // 1–2 generated sentences, plain language
+  latencyMs   Int?
+
+  // ACTIVE | RETIRED | DISMISSED
+  status String @default("ACTIVE")
+
+  // SRS state. Retirement rule: 3 consecutive correct reviews at or under
+  // target latency. Correct-but-slow resets the streak, keeps the interval.
+  srsInterval       Int      @default(0) // days
+  srsDueAt          DateTime @default(now())
+  srsEaseFactor     Float    @default(2.5)
+  timesReviewed     Int      @default(0)
+  timesCorrectSince Int      @default(0)
+
+  drillAttempts DrillAttempt[]
+
+  @@index([userId, status, srsDueAt])
+  @@index([userId, errorType])
+  @@index([userId, sourceModule])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Diagnostic
+// ─────────────────────────────────────────────────────────────────────────────
+model DiagnosticSession {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  // DAY1 | DAY14
+  kind      String
+  startedAt DateTime  @default(now())
+  completedAt DateTime?
+  // Set when the session was resumed after being interrupted — the baseline
+  // is then flagged, not silently split.
+  flaggedResumed Boolean @default(false)
+  // JSON: per-section state {reading: {...}, listening: {...}, ...}
+  sectionState   String  @default("{}")
+
+  @@index([userId, kind])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Listening Lab
+// ─────────────────────────────────────────────────────────────────────────────
+model ListeningClip {
+  id     String  @id @default(cuid())
+  // null = built-in seed clip
+  userId String?
+
+  title      String
+  // BYO_URL | BYO_UPLOAD | TTS_GENERATED
+  sourceType String
+  // VERBATIM | CLEANED | AUTO_GENERATED
+  transcriptTrust String
+  // URL or local path (/audio/… for generated TTS)
+  audioUrl   String?
+  transcript String
+  durationSec Int?
+  // SLOW | NATURAL | FAST
+  speedTag   String  @default("NATURAL")
+  // Everyday register: AMT | ARZTPRAXIS | KOLLEGEN | SMALLTALK | TELEFONAT | OTHER
+  register   String  @default("OTHER")
+  // For TTS clips: the reduced colloquial script actually synthesized
+  // (may equal transcript).
+  ttsScript  String?
+  createdAt  DateTime @default(now())
+
+  attempts ListeningAttempt[]
+
+  @@index([userId])
+}
+
+model ListeningAttempt {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+  clipId String
+  clip   ListeningClip @relation(fields: [clipId], references: [id])
+
+  transcription String // what the user typed, verbatim
+  playbackRate  Float  @default(1.0) // speed-ladder step: 0.75 | 1.0 | 1.25
+  replaysUsed   Int    @default(0)
+  // JSON: aligned diff ops with bucket classification
+  diffJson      String?
+  wordAccuracy  Float?
+  // Whether this attempt was part of a diagnostic session
+  diagnosticSessionId String?
+  createdAt     DateTime @default(now())
+
+  @@index([userId, clipId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Writing
+// ─────────────────────────────────────────────────────────────────────────────
+model WritingTask {
+  id     String  @id @default(cuid())
+  // null = built-in seed task
+  userId String?
+
+  title       String
+  prompt      String // the task text shown to the user (German)
+  // EMAIL | COMPLAINT | REQUEST | OPINION | REGISTER_SWITCH
+  taskType    String
+  // FORMAL | INFORMAL
+  register    String
+  timeLimitSec Int    @default(1200)
+  // For REGISTER_SWITCH: the source text to rewrite
+  sourceText  String?
+  createdAt   DateTime @default(now())
+
+  submissions WritingSubmission[]
+
+  @@index([userId])
+}
+
+model WritingSubmission {
+  id     String      @id @default(cuid())
+  userId String
+  user   User        @relation(fields: [userId], references: [id])
+  taskId String
+  task   WritingTask @relation(fields: [taskId], references: [id])
+
+  text        String
+  durationSec Int
+  // Submission is saved FIRST, graded second — grading failure never loses
+  // the user's work. SAVED | GRADING | GRADED | GRADING_FAILED
+  status      String   @default("SAVED")
+  // JSON: structured grade {band, summary, corrections: [...]}
+  gradeJson   String?
+  band        String?
+  diagnosticSessionId String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId, taskId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Speaking
+// ─────────────────────────────────────────────────────────────────────────────
+model SpeakingAttempt {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  // FREE | CLOSED
+  kind       String
+  promptText String
+  // For CLOSED drills only: the known target answer
+  targetText String?
+  recognizedText String @default("")
+  // CLOSED: prompt-render → speech-start. Headline metric.
+  latencyMs  Int?
+  // FREE metrics (the only things recognition is reliable for)
+  wpm             Float?
+  hesitationCount Int?
+  pauseMsTotal    Int?
+  typeTokenRatio  Float?
+  // JSON: which required points were covered
+  taskCompletion  String?
+  // CLOSED: whether the normalized recognition matched the target/variants
+  correct    Boolean?
+  diagnosticSessionId String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId, kind])
+}
+
+// Closed speaking drill items (one known target answer, small variant set)
+model ClosedDrillItem {
+  id     String  @id @default(cuid())
+  // null = built-in seed item
+  userId String?
+
+  prompt  String // e.g. "Sag auf Deutsch: I'm waiting for the bus"
+  target  String // "Ich warte auf den Bus"
+  // JSON array of accepted equivalent variants
+  variants String @default("[]")
+  // errorType this item trains (FIXED_VERB_PREPOSITION, …)
+  errorType String @default("OTHER")
+  createdAt DateTime @default(now())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Drills
+// ─────────────────────────────────────────────────────────────────────────────
+model DrillAttempt {
+  id            String      @id @default(cuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id])
+  errorRecordId String
+  errorRecord   ErrorRecord @relation(fields: [errorRecordId], references: [id])
+
+  // Drill format used (see taxonomy.ts formatForErrorType)
+  format    String
+  prompt    String
+  expected  String
+  produced  String
+  correct   Boolean
+  // correct but over target latency — the third result state
+  overTarget Boolean @default(false)
+  latencyMs Int
+  targetMs  Int
+  createdAt DateTime @default(now())
+
+  @@index([userId, errorRecordId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 14-day path
+// ─────────────────────────────────────────────────────────────────────────────
+model PathDay {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  dayNumber Int // 1..14
+  // DIAGNOSTIC | REPAIR_INPUT | PRODUCTION_PRESSURE | REDIAGNOSTIC
+  phase     String
+  // JSON: planned checklist items [{slot, module, minutes, params}]
+  plannedJson   String @default("[]")
+  // JSON: completed items with timestamps
+  completedJson String @default("[]")
+  // PENDING | IN_PROGRESS | DONE | SKIPPED
+  status    String   @default("PENDING")
+  // The calendar date this day was completed/attempted (for rebalancing)
+  completedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, dayNumber])
+}
+
+model SessionLog {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  module    String
+  refId     String?
+  startedAt DateTime @default(now())
+  endedAt   DateTime?
+  meta      String   @default("{}")
+
+  @@index([userId, module])
+}
