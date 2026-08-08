@@ -106,7 +106,9 @@ export interface StructuredResult<T> {
 export async function structuredCall<T>(args: {
   system: string;
   user: string;
-  schema: z.ZodType<T>;
+  // Input type is `any` so schemas with .default()/.optional() fields (whose
+  // parsed output differs from their input) are accepted.
+  schema: z.ZodType<T, z.ZodTypeDef, any>;
   maxTokens?: number;
 }): Promise<StructuredResult<T>> {
   if (!llmConfigured()) {
