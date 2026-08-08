@@ -103,6 +103,41 @@ export function Lab({ clip }: { clip: ClipData }) {
     }
   }
 
+  function GenerateAudioButton({ clipId }: { clipId: string }) {
+    const [gen, setGen] = useState(false);
+    const [genErr, setGenErr] = useState<string | null>(null);
+    async function generate() {
+      setGen(true);
+      setGenErr(null);
+      try {
+        const res = await fetch("/api/tts/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clipId }),
+        });
+        const data = await res.json();
+        if (data.ok) window.location.reload();
+        else setGenErr(data.error || "Konnte Audio nicht erzeugen.");
+      } catch {
+        setGenErr("Netzwerkfehler.");
+      } finally {
+        setGen(false);
+      }
+    }
+    return (
+      <div className="mt-2">
+        <button
+          onClick={generate}
+          disabled={gen}
+          className="border-warn rounded border bg-panel px-2.5 py-1 text-xs text-warn hover:opacity-80 disabled:opacity-50"
+        >
+          {gen ? "Erzeuge Audio…" : "Audio via ElevenLabs erzeugen"}
+        </button>
+        {genErr ? <p className="mt-1 text-xs text-fail">{genErr}</p> : null}
+      </div>
+    );
+  }
+
   // Map classified index → filed error id (parallel arrays by construction).
   const errorIdByIndex: Record<number, string> = {};
   if (result) {
@@ -166,9 +201,14 @@ export function Lab({ clip }: { clip: ClipData }) {
           </>
         ) : (
           <div className="border-warn rounded border bg-warn-soft px-3 py-2 text-sm text-warn">
-            Für diesen Clip ist noch keine Audiodatei hinterlegt (z. B. TTS noch
-            nicht generiert). Du kannst trotzdem üben: transkribiere aus dem
-            Gedächtnis oder von der Originalquelle.
+            <p>
+              Für diesen Clip ist noch keine Audiodatei hinterlegt. Du kannst
+              trotzdem üben: transkribiere aus dem Gedächtnis oder von der
+              Originalquelle.
+            </p>
+            {clip.sourceType === "TTS_GENERATED" ? (
+              <GenerateAudioButton clipId={clip.id} />
+            ) : null}
           </div>
         )}
       </div>

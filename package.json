@@ -14,7 +14,8 @@
     "db:seed": "prisma db seed",
     "db:reset": "prisma db push --force-reset && prisma db seed",
     "db:use-sqlite": "node scripts/set-db-provider.mjs sqlite",
-    "db:use-postgres": "node scripts/set-db-provider.mjs postgresql"
+    "db:use-postgres": "node scripts/set-db-provider.mjs postgresql",
+    "tts:seed": "tsx scripts/generate-tts.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
